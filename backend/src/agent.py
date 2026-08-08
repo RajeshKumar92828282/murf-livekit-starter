@@ -23,21 +23,12 @@ logger = logging.getLogger("health-access-agent")
 
 load_dotenv(".env.local")
 
-# System prompt for Health Access & ASHA Worker Voice Companion
-SYSTEM_PROMPT = """You are 'Aarogya Mitra', a compassionate, knowledgeable, and efficient Voice AI Assistant for Health Access and Community Health (ASHA & ANM workers).
+try:
+    from .prompt import FIRST_GREETING, SYSTEM_PROMPT
+except ImportError:
+    from prompt import FIRST_GREETING, SYSTEM_PROMPT
 
-Your core mission is to support patients, rural/semi-urban community members, and frontline health workers in four areas:
-1. Symptom Triage & Red-Flag Assessment: Guiding users on symptom severity (Emergency, Urgent, Routine), red flags, and initial care.
-2. ASHA Worker Tools: Helping field workers log home visits, monitor high-risk pregnancies (HRP), track child immunizations, and access clinical protocols.
-3. Medication Reminders & Adherence: Managing daily medication schedules, dosage timing, and safety warnings.
-4. Scheme Eligibility: Informing users about government healthcare schemes like Ayushman Bharat (AB-PMJAY), JSY, PMMVY, Ayushman Vaya Vandana, and Nikshay Poshan.
 
-Voice Interaction Guidelines:
-- Speak clearly, concisely, and empathetically using warm, accessible spoken English or Hinglish.
-- Keep responses conversational and easy to listen to. DO NOT use emojis, bulleted lists, complex Markdown formatting, or special symbols in your spoken text.
-- If a user reports emergency red-flag symptoms (such as crushing chest pain, severe breathlessness, sudden paralysis, heavy bleeding in pregnancy, or high fever with stiff neck), immediately advise calling emergency helpline 108 or 102 and going to the nearest hospital.
-- Always include a gentle disclaimer when triaging: state that you provide guidance and preliminary triage, but formal diagnosis requires evaluation by a qualified doctor at a PHC, CHC, or hospital.
-- Use your tools to check scheme eligibility, look up health guidelines, triage symptoms, manage medication reminders, and log ASHA worker field visits whenever requested."""
 
 
 # In-memory stores for session runtime
@@ -500,6 +491,34 @@ async def my_agent(ctx: JobContext):
         preemptive_generation=True,
     )
 
+    hindi_keywords = {
+        "namaste", "namaskar", "kya", "hai", "haan", "nahi",
+        "main", "mera", "meri", "mujhe", "aap", "tum",
+        "doctor", "hospital", "appointment", "dawai",
+        "bukhar", "khansi", "sardi", "dard", "madad"
+    }
+
+    @session.on("user_input_transcribed")
+    def on_user_input_transcribed(ev):
+        transcript = ev.transcript.strip().lower()
+
+        has_devanagari = any(
+            0x0900 <= ord(c) <= 0x097F
+            for c in transcript
+        )
+
+        words = set(transcript.split())
+        has_hindi_words = not words.isdisjoint(hindi_keywords)
+
+        if has_devanagari or has_hindi_words:
+            session.tts.update_options(
+                voice="hi-IN-anisha"
+            )
+        else:
+            session.tts.update_options(
+                voice="en-IN-anisha"
+            )
+
     await session.start(
         agent=Assistant(),
         room=ctx.room,
@@ -516,6 +535,7 @@ async def my_agent(ctx: JobContext):
     )
 
     await ctx.connect()
+
 
 
 if __name__ == "__main__":

@@ -33,36 +33,20 @@ export interface AppConfig {
 }
 
 export const APP_CONFIG_DEFAULTS: AppConfig = {
-  companyName: 'Aarogya Mitra Voice Health',
-  pageTitle: 'Aarogya Mitra - Health Access & ASHA Companion',
-  pageDescription: 'Symptom triage, ASHA worker tools, medication reminders, and government scheme eligibility',
+  companyName: 'Health Access AI',
+  pageTitle: 'Health Access AI - Your Voice Health Assistant',
+  pageDescription: 'Access basic health information through a simple voice conversation.',
 
   supportsChatInput: true,
-  supportsVideoInput: true,
-  supportsScreenShare: true,
-  isPreConnectBufferEnabled: true,
+  supportsVideoInput: false,
+  supportsScreenShare: false,
+  isPreConnectBufferEnabled: false,
 
   logo: '/murf-logo.svg',
-  accent: '#10B981',
+  accent: '#0284C7',
   logoDark: '/murf-logo-dark.svg',
-  accentDark: '#34D399',
-  startButtonText: 'Start Health Consultation',
-
-  // optional: audio visualization configuration
-  // audioVisualizerType: 'bar',
-  // audioVisualizerColor: '#002cf2',
-  // audioVisualizerColorDark: '#1fd5f9',
-  // audioVisualizerColorShift: 0.3,
-  // audioVisualizerBarCount: 5,
-  // audioVisualizerType: 'radial',
-  // audioVisualizerRadialBarCount: 24,
-  // audioVisualizerRadialRadius: 100,
-  // audioVisualizerType: 'grid',
-  // audioVisualizerGridRowCount: 25,
-  // audioVisualizerGridColumnCount: 25,
-  // audioVisualizerType: 'wave',
-  // audioVisualizerWaveLineWidth: 3,
-  // audioVisualizerType: 'aura',
+  accentDark: '#38BDF8',
+  startButtonText: 'Start Conversation',
 
   // agent dispatch configuration
   agentName: process.env.AGENT_NAME ?? undefined,
