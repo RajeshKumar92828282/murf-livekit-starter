@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import datetime
 from typing import Optional
@@ -24,11 +25,29 @@ logger = logging.getLogger("health-access-agent")
 load_dotenv(".env.local")
 
 try:
+    from . import db
     from .prompt import FIRST_GREETING, SYSTEM_PROMPT
 except ImportError:
+    import db
     from prompt import FIRST_GREETING, SYSTEM_PROMPT
 
+# Initialize SQLite database on module import
+db.init_database()
 
+
+def resolve_user_id(context: Optional[RunContext] = None, user_id: Optional[str] = None) -> str:
+    """Resolve a stable user_id from explicit argument, LiveKit participant identity, or safe default fallback."""
+    if user_id and isinstance(user_id, str) and user_id.strip() and user_id.lower() != "none":
+        return user_id.strip()
+
+    if context and hasattr(context, "session") and hasattr(context.session, "room"):
+        room = context.session.room
+        if hasattr(room, "remote_participants") and room.remote_participants:
+            participant = next(iter(room.remote_participants.values()), None)
+            if participant and participant.identity:
+                return participant.identity
+
+    return "demo_user_1"
 
 
 # In-memory stores for session runtime
@@ -107,6 +126,88 @@ MEDICATION_DB = {
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(instructions=SYSTEM_PROMPT)
+
+    @function_tool
+    async def lookup_user_memory(
+        self,
+        context: RunContext,
+        user_id: Optional[str] = None,
+    ) -> str:
+        """Lookup saved user memory from SQLite database including name, language preference, health facts, and last interaction timestamp.
+
+        Args:
+            user_id: Unique user identifier (e.g. caller identity or session ID).
+        """
+        eff_user_id = resolve_user_id(context, user_id)
+        logger.info(f"Looking up user memory for user_id: '{eff_user_id}'")
+
+        record = db.get_user_memory(eff_user_id)
+        if not record or (
+            not record.get("name")
+            and not record.get("language_preference")
+            and not record.get("facts")
+        ):
+            return f"NO MEMORY FOUND for user_id '{eff_user_id}'. This is a new user."
+
+        return (
+            f"USER MEMORY FOUND for user_id '{eff_user_id}':\n"
+            f"- Saved Name: {record.get('name') or 'Not specified'}\n"
+            f"- Language Preference: {record.get('language_preference') or 'Not specified'}\n"
+            f"- Saved Facts: {json.dumps(record.get('facts') or {})}\n"
+            f"- Last Interaction: {record.get('last_interaction') or 'Unknown'}"
+        )
+
+    @function_tool
+    async def save_user_memory(
+        self,
+        context: RunContext,
+        user_id: Optional[str] = None,
+        name: Optional[str] = None,
+        language_preference: Optional[str] = None,
+        facts: Optional[dict] = None,
+        age_band: Optional[str] = None,
+        last_triage_outcome: Optional[str] = None,
+    ) -> str:
+        """Save or update user memory in SQLite database. IMPORTANT: MUST ONLY be called after user explicitly grants consent/permission.
+
+        Args:
+            user_id: Unique user identifier.
+            name: User's name (e.g., Ramesh, Priya).
+            language_preference: Preferred language (e.g., Hindi, English, Hinglish).
+            facts: Dict of allowed facts to remember (e.g. age_band, last_triage_outcome).
+            age_band: Age group of user (e.g. '20-30', '30-40', '60-70').
+            last_triage_outcome: Severity outcome from symptom triage (e.g. 'routine', 'urgent', 'red_flag').
+        """
+        eff_user_id = resolve_user_id(context, user_id)
+        logger.info(f"Saving user memory for user_id: '{eff_user_id}', name: '{name}'")
+
+        merged_facts: dict = {}
+        if facts:
+            if isinstance(facts, str):
+                try:
+                    merged_facts.update(json.loads(facts))
+                except Exception:
+                    pass
+            elif isinstance(facts, dict):
+                merged_facts.update(facts)
+
+        if age_band:
+            merged_facts["age_band"] = age_band
+        if last_triage_outcome:
+            merged_facts["last_triage_outcome"] = last_triage_outcome
+
+        saved = db.save_user_memory(
+            user_id=eff_user_id,
+            name=name,
+            language_preference=language_preference,
+            facts=merged_facts if merged_facts else None,
+        )
+
+        return (
+            f"MEMORY SAVED SUCCESSFULLY for user_id '{eff_user_id}'. "
+            f"Saved Name: {saved.get('name')}, Language: {saved.get('language_preference')}, "
+            f"Facts: {json.dumps(saved.get('facts'))}, Last Interaction: {saved.get('last_interaction')}"
+        )
 
     @function_tool
     async def triage_symptoms(
@@ -463,6 +564,7 @@ server = AgentServer()
 
 def prewarm(proc: JobProcess):
     proc.userdata["vad"] = silero.VAD.load()
+    db.init_database()
 
 
 server.setup_fnc = prewarm
@@ -470,6 +572,7 @@ server.setup_fnc = prewarm
 
 @server.rtc_session(agent_name="my-agent")
 async def my_agent(ctx: JobContext):
+    db.init_database()
     ctx.log_context_fields = {
         "room": ctx.room.name,
     }
@@ -537,7 +640,5 @@ async def my_agent(ctx: JobContext):
     await ctx.connect()
 
 
-
 if __name__ == "__main__":
     cli.run_app(server)
-
