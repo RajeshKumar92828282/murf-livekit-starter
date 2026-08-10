@@ -198,6 +198,29 @@ See the Configuration section below for voice, STT, and LLM options.
 
 ---
 
+## Real Domain Data & Function Tools (Health Access)
+
+Health Access AI integrates real-world healthcare datasets, clinical triage logic, and National Health Mission facility directories via function call tools:
+
+### 1. `triage_symptoms` (Symptom-to-Triage-Level Classifier)
+- **Purpose**: Evaluates patient symptoms and classifies clinical urgency into **RED FLAG** (Emergency - 108 Ambulance), **YELLOW FLAG** (Urgent PHC visit within 24 hours), or **GREEN FLAG** (Routine home care).
+- **Data & Guidelines**: National Health Mission (NHM) Clinical Triage Protocols v4.2.
+- **Timestamping**: Every triage output includes explicit protocol timestamping: `[Clinical Protocol Timestamp: August 2026]`.
+- **Out-Loud Failure Handling**: If input parsing fails or an internal error occurs, the tool speaks emergency fallback advice out loud (*"If you feel severe pain or breathing difficulty, call 108 immediately..."*).
+
+### 2. `lookup_facility_info` (PHC & Facility Directory Lookup)
+- **Purpose**: Queries the National Health Mission / Open Government Data PHC & CHC Directory for local Primary Health Centres, Community Health Centres, 24x7 emergency ambulances (108/102/104), and Tele-MANAS (14477).
+- **Data Source**: Open Government Data (data.gov.in) Health Facility Registry & National Health Portal (NHP) curated PHC dataset (Patna, Lucknow, Jaipur, Bhopal, Delhi, and rural districts).
+- **Timestamping**: Explicitly reports timestamp: `[Data Timestamp: August 2026 Directory Update]`.
+- **Out-Loud Failure Path**: Implements an `asyncio.wait_for` live network fetch attempt. If the API times out on low-bandwidth connections, it returns an out-loud spoken fallback string:
+  > *"I experienced a network timeout while connecting to the live health facility server, but here is the verified directory information: For any medical emergency, dial 108 immediately for a 24x7 free paramedic ambulance. For maternity and infant transport, dial 102. Your local Primary Health Centre (PHC) is open daily from 9:00 AM to 4:00 PM offering free doctor OPD, essential medicines, Hb testing, and routine immunization."*
+
+### Example Voice Queries
+- *"I have severe chest pain and breathlessness"* ➔ Triggers `triage_symptoms` (RED FLAG Emergency alert).
+- *"Where is the nearest PHC or health clinic in Patna?"* ➔ Triggers `lookup_facility_info` (Returns Patna Sadar PHC & PMCH details with August 2026 timestamp).
+
+---
+
 ## Configuration
 
 ### Murf voice
