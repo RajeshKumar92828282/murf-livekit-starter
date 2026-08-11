@@ -188,6 +188,27 @@ Tests are in [`tests/test_agent.py`](tests/test_agent.py) and use LLM-as-judge e
 
 To run tests in CI, you'll need to add `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` as repository secrets.
 
+## Outbound Telephony (Linphone SIP)
+
+The backend includes a dedicated script for initiating outbound SIP calls to a Linphone softphone client or SIP extension:
+
+```bash
+# Outbound call using .env.local default LINPHONE_SIP_URI
+uv run python src/outbound.py
+
+# Or target a specific Linphone user explicitly:
+uv run python src/outbound.py --to sip:aiden9090@sip.linphone.org
+```
+
+### Linphone Environment Variables (`.env.local`)
+```env
+LINPHONE_SIP_URI=sip:aiden9090@sip.linphone.org
+SIP_OUTBOUND_HOST=sip.linphone.org
+LIVEKIT_SIP_TRUNK_ID=ST_vtCNs3PS3Wmb
+OTEL_SDK_DISABLED=true
+OUTBOUND_CALL_TARGET_SIP_URI=sip:aiden9090@sip.linphone.org
+```
+
 ## Deployment
 
 ### Railway

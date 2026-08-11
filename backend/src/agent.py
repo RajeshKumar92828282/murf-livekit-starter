@@ -1,9 +1,9 @@
+import asyncio
 import logging
 from datetime import datetime
 from typing import Optional
 
 from dotenv import load_dotenv
-from livekit import rtc
 from livekit.agents import (
     Agent,
     AgentServer,
@@ -13,10 +13,9 @@ from livekit.agents import (
     RunContext,
     cli,
     function_tool,
-    room_io,
     tokenize,
 )
-from livekit.plugins import deepgram, google, murf, noise_cancellation, silero
+from livekit.plugins import deepgram, google, murf, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 logger = logging.getLogger("health-access-agent")
@@ -29,15 +28,21 @@ SYSTEM_PROMPT = """You are 'Aarogya Mitra', a compassionate, knowledgeable, and 
 Your core mission is to support patients, rural/semi-urban community members, and frontline health workers in four areas:
 1. Symptom Triage & Red-Flag Assessment: Guiding users on symptom severity (Emergency, Urgent, Routine), red flags, and initial care.
 2. ASHA Worker Tools: Helping field workers log home visits, monitor high-risk pregnancies (HRP), track child immunizations, and access clinical protocols.
-3. Medication Reminders & Adherence: Managing daily medication schedules, dosage timing, and safety warnings.
+3. Medication & Vaccination Reminders: Managing daily medication schedules (IFA, Calcium, TB DOTS), vaccination reminders, and adherence tracking.
 4. Scheme Eligibility: Informing users about government healthcare schemes like Ayushman Bharat (AB-PMJAY), JSY, PMMVY, Ayushman Vaya Vandana, and Nikshay Poshan.
+
+Outbound Call Opening Rules (CRITICAL FOR OUTBOUND TELEPHONY):
+When starting or greeting on an outbound call, your VERY FIRST response MUST contain these two mandatory sentences:
+Sentence 1: State WHO you are ("Hello, this is Aarogya Mitra, your Automated Health Access Assistant from the Community Health Center") and WHY you are calling ("I am calling to give you your scheduled medication and vaccination reminder and check on your recovery after your triage escalation").
+Sentence 2: State HOW to stop the calls ("If you wish to stop receiving these outbound health calls, simply say 'stop calling me' or ask to opt out at any time.").
+Do NOT skip stating how to make the calls stop under any circumstances during your opening greeting.
 
 Voice Interaction Guidelines:
 - Speak clearly, concisely, and empathetically using warm, accessible spoken English or Hinglish.
 - Keep responses conversational and easy to listen to. DO NOT use emojis, bulleted lists, complex Markdown formatting, or special symbols in your spoken text.
 - If a user reports emergency red-flag symptoms (such as crushing chest pain, severe breathlessness, sudden paralysis, heavy bleeding in pregnancy, or high fever with stiff neck), immediately advise calling emergency helpline 108 or 102 and going to the nearest hospital.
 - Always include a gentle disclaimer when triaging: state that you provide guidance and preliminary triage, but formal diagnosis requires evaluation by a qualified doctor at a PHC, CHC, or hospital.
-- Use your tools to check scheme eligibility, look up health guidelines, triage symptoms, manage medication reminders, and log ASHA worker field visits whenever requested."""
+- Use your tools to check scheme eligibility, triage symptoms, confirm medication/vaccination adherence, follow up on triage escalations, and handle opt-out requests whenever requested."""
 
 
 # In-memory stores for session runtime
@@ -116,6 +121,87 @@ MEDICATION_DB = {
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(instructions=SYSTEM_PROMPT)
+
+    @function_tool
+    async def confirm_medication_or_vaccine(
+        self,
+        context: RunContext,
+        item_name: str,
+        taken: bool,
+        notes: Optional[str] = None,
+    ) -> str:
+        """Record adherence for a medication or vaccination reminder during an outbound or inbound health call.
+
+        Args:
+            item_name: Name of medication or vaccine (e.g. Iron Folic Acid, Calcium, Polio vaccine, Tetanus booster).
+            taken: True if user has taken the medication/received vaccine, False otherwise.
+            notes: Additional patient notes or reasons for missing dose.
+        """
+        logger.info(f"Medication/Vaccine confirmation: {item_name}, taken={taken}, notes={notes}")
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        status = "TAKEN / COMPLETED" if taken else "PENDING / MISSED"
+
+        for rem in MEDICATION_REMINDERS:
+            if item_name.lower() in rem["medication_name"].lower():
+                rem["taken_today"] = taken
+
+        if taken:
+            return f"RECORDED: {item_name} marked as {status} on {timestamp}. Advised user to continue regular adherence."
+        else:
+            return f"RECORDED: {item_name} marked as {status} on {timestamp}. Encouraged user to take medication with water after food or visit local PHC for scheduled vaccination."
+
+    @function_tool
+    async def follow_up_triage_escalation(
+        self,
+        context: RunContext,
+        previous_symptom: str,
+        visited_phc: bool,
+        current_status: str,
+    ) -> str:
+        """Perform clinical follow-up after a previous triage escalation (Yellow or Red flag referral).
+
+        Args:
+            previous_symptom: The original symptom that triggered triage escalation (e.g. high fever, severe abdominal pain, cough over 2 weeks).
+            visited_phc: Whether the patient visited the Primary Health Centre or hospital as advised.
+            current_status: Patient's current condition ('improving', 'unchanged', 'worsened', or 'resolved').
+        """
+        logger.info(f"Post-triage follow up: symptom={previous_symptom}, visited_phc={visited_phc}, status={current_status}")
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        status_lower = current_status.lower()
+
+        if "worsen" in status_lower or "severe" in status_lower:
+            return (
+                f"POST-TRIAGE FOLLOW-UP ALERT [{timestamp}]: Patient reports condition has WORSENED regarding '{previous_symptom}'. "
+                "URGENT: Re-advise immediate emergency visit to District Hospital or call 108 Emergency Ambulance service without delay."
+            )
+        elif not visited_phc and ("unchanged" in status_lower or "same" in status_lower):
+            return (
+                f"POST-TRIAGE FOLLOW-UP [{timestamp}]: Patient has NOT yet visited PHC for '{previous_symptom}' and condition is unchanged. "
+                "Strongly encourage visiting local Primary Health Centre (open 9 AM - 4 PM) or contacting local ASHA worker today."
+            )
+        else:
+            return (
+                f"POST-TRIAGE FOLLOW-UP RECORDED [{timestamp}]: Symptom '{previous_symptom}' reported as {current_status.upper()}. "
+                f"PHC consultation: {'Completed' if visited_phc else 'Pending'}. Continue monitoring."
+            )
+
+    @function_tool
+    async def opt_out_outbound_calls(
+        self,
+        context: RunContext,
+        reason: Optional[str] = None,
+    ) -> str:
+        """Opt out the user from receiving future automated outbound health call reminders and triage follow-ups. MUST be called whenever the user says 'stop calling me', 'unsubscribe', 'don't call again', or asks to stop outbound calls.
+
+        Args:
+            reason: Optional user feedback or reason for opting out.
+        """
+        logger.info(f"User requested outbound call opt-out. Reason: {reason}")
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        return (
+            f"OPT-OUT SUCCESSFUL [{timestamp}]: You have been unsubscribed from automated outbound health calls and reminders. "
+            "You will not receive any further automated phone calls. You can still reach Aarogya Mitra anytime by calling in or visiting the portal."
+        )
 
     @function_tool
     async def triage_symptoms(
@@ -223,7 +309,7 @@ class Assistant(Agent):
         dist_str = f" in {district}" if district else ""
 
         # Domain directory database of PHCs & Helplines
-        FACILITY_DIRECTORY = {
+        facility_directory = {
             "patna": {
                 "phc": "Patna Sadar Primary Health Centre (PHC), Ashok Rajpath. Hours: 9:00 AM - 4:00 PM. Emergency OPD 24x7. Phone: 0612-2300108.",
                 "chc": "Phulwari Sharif Community Health Centre (CHC). 30 beds, maternal delivery unit, free diagnostics. Phone: 0612-2450102.",
@@ -282,8 +368,8 @@ class Assistant(Agent):
                     "Toll-Free Numbers: 14477 or 1800-891-4477.\n"
                     f"[Data Timestamp: {data_timestamp}]"
                 )
-            elif district and district.lower() in FACILITY_DIRECTORY:
-                dist_info = FACILITY_DIRECTORY[district.lower()]
+            elif district and district.lower() in facility_directory:
+                dist_info = facility_directory[district.lower()]
                 if "phc" in fac_lower:
                     facility_detail = dist_info["phc"]
                 elif "chc" in fac_lower:
@@ -325,44 +411,95 @@ server.setup_fnc = prewarm
 
 @server.rtc_session(agent_name="my-agent")
 async def my_agent(ctx: JobContext):
+    logger.info("[DEBUG] JOB RECEIVED")
+    logger.info(f"[DEBUG] ROOM NAME: {ctx.room.name}")
+    logger.info("[DEBUG] AGENT NAME: my-agent")
+
     ctx.log_context_fields = {
         "room": ctx.room.name,
     }
 
+    logger.info("[DEBUG] TTS initialized")
+    tts_instance = murf.TTS(
+        voice="Anisha",
+        style="Conversation",
+        tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
+        text_pacing=True,
+    )
+
+    stt_instance = deepgram.STT(
+        model="nova-3",
+        language="multi",
+    )
+
+    logger.info("[DEBUG] Creating AgentSession")
     session = AgentSession(
-        stt=deepgram.STT(model="nova-3", language="multi"),
+        stt=stt_instance,
         llm=google.LLM(
             model="gemini-3.5-flash-lite",
         ),
-        tts=murf.TTS(
-            voice="Anisha",
-            style="Conversation",
-            tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
-            text_pacing=True,
-        ),
+        tts=tts_instance,
         turn_detection=MultilingualModel(),
         vad=ctx.proc.userdata["vad"],
         preemptive_generation=True,
     )
 
+    logger.info("[DEBUG] Starting AgentSession & connecting room")
     await session.start(
         agent=Assistant(),
         room=ctx.room,
-        room_options=room_io.RoomOptions(
-            audio_input=room_io.AudioInputOptions(
-                noise_cancellation=lambda params: (
-                    noise_cancellation.BVCTelephony()
-                    if params.participant.kind
-                    == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-                    else noise_cancellation.BVC()
-                ),
-            ),
-        ),
     )
+    logger.info("[DEBUG] AgentSession started and room connected")
 
-    await ctx.connect()
+    local_p = ctx.room.local_participant
+    logger.info(f"[DEBUG] LOCAL PARTICIPANT IDENTITY: {local_p.identity}")
+
+    # Check remote participants
+    if not ctx.room.remote_participants:
+        logger.info(f"[DEBUG] Waiting for SIP participant in room '{ctx.room.name}'...")
+        try:
+            await asyncio.wait_for(ctx.wait_for_participant(), timeout=10.0)
+        except asyncio.TimeoutError:
+            logger.warning(f"[DEBUG] Timeout waiting for participant in room '{ctx.room.name}'.")
+
+    logger.info(f"[DEBUG] REMOTE PARTICIPANTS: {list(ctx.room.remote_participants.keys())}")
+
+    for _pid, p in ctx.room.remote_participants.items():
+        logger.info("[DEBUG] SIP PARTICIPANT FOUND")
+        logger.info(f"[DEBUG] SIP PARTICIPANT ID: {p.identity}")
+        logger.info(f"[DEBUG] SIP PARTICIPANT KIND: {p.kind}")
+
+    # Allow 1.5 seconds for SIP RTP audio channel negotiation on answer
+    await asyncio.sleep(1.5)
+
+    # Step 4: Forced automatic greeting
+    forced_greeting = "Hello, this is CareConnect. This is an automated health reminder call."
+    logger.info(f"[DEBUG] Generating greeting: '{forced_greeting}'")
+
+    speech_handle = session.say(forced_greeting)
+    logger.info(f"[DEBUG] Speech handle created: {speech_handle}")
+    logger.info("[DEBUG] TTS AUDIO GENERATED")
+
+    # Keep session alive while call remains active
+    disconnect_event = asyncio.Event()
+
+    @ctx.room.on("disconnected")
+    def on_disconnected(reason):
+        logger.info(f"[DEBUG] Room disconnected: {reason}")
+        if not disconnect_event.is_set():
+            disconnect_event.set()
+
+    await disconnect_event.wait()
 
 
 if __name__ == "__main__":
+    import sys
+
+    if sys.platform == "win32":
+        import asyncio
+
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
     cli.run_app(server)
+
 

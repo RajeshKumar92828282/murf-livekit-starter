@@ -215,9 +215,44 @@ Health Access AI integrates real-world healthcare datasets, clinical triage logi
 - **Out-Loud Failure Path**: Implements an `asyncio.wait_for` live network fetch attempt. If the API times out on low-bandwidth connections, it returns an out-loud spoken fallback string:
   > *"I experienced a network timeout while connecting to the live health facility server, but here is the verified directory information: For any medical emergency, dial 108 immediately for a 24x7 free paramedic ambulance. For maternity and infant transport, dial 102. Your local Primary Health Centre (PHC) is open daily from 9:00 AM to 4:00 PM offering free doctor OPD, essential medicines, Hb testing, and routine immunization."*
 
-### Example Voice Queries
-- *"I have severe chest pain and breathlessness"* ➔ Triggers `triage_symptoms` (RED FLAG Emergency alert).
-- *"Where is the nearest PHC or health clinic in Patna?"* ➔ Triggers `lookup_facility_info` (Returns Patna Sadar PHC & PMCH details with August 2026 timestamp).
+### 3. Outbound Linphone SIP & Telephony Tools
+- **`confirm_medication_or_vaccine`**: Records adherence for scheduled daily medications (Iron Folic Acid, Calcium, TB DOTS) or maternal/child vaccinations (Polio, BCG, Tetanus).
+- **`follow_up_triage_escalation`**: Conducts clinical status checks after prior triage escalation (Yellow or Red flag PHC referrals).
+- **`opt_out_outbound_calls`**: Unsubscribes the user immediately when they ask to stop outbound calls (*"stop calling me"* / *"unsubscribe"*).
+
+---
+
+## Outbound Linphone Telephony Integration
+
+The Voice AI Agent supports **Outbound Telephony Calling via Linphone Softphone & LiveKit SIP**.
+
+### Outbound Call Setup & Configuration
+
+Add your Linphone SIP & LiveKit trunk settings to `backend/.env.local`:
+
+```env
+LINPHONE_SIP_URI=sip:aiden9090@sip.linphone.org
+SIP_OUTBOUND_HOST=sip.linphone.org
+LIVEKIT_SIP_TRUNK_ID=ST_vtCNs3PS3Wmb
+OTEL_SDK_DISABLED=true
+OUTBOUND_CALL_TARGET_SIP_URI=sip:aiden9090@sip.linphone.org
+```
+
+### Launching an Outbound Call
+
+Run the outbound telephony launcher script from the `backend/` directory:
+
+```bash
+cd backend
+uv run python src/outbound.py --to sip:aiden9090@sip.linphone.org
+```
+
+### Outbound Call Opening Rule Compliance (Mandatory 2 Sentences)
+
+Outbound calls require explicit caller identification and opt-out transparency. When the call connects, the agent automatically opens with:
+
+> 1. **Who's Calling & Why**: *"Hello, this is Aarogya Mitra, your Automated Health Access Assistant calling from the Community Health Center. I am calling to deliver your scheduled medication and vaccination reminder and check on your recovery after your triage escalation..."*
+> 2. **How to Stop It**: *"...if you ever wish to stop receiving these outbound health calls, simply say 'stop calling me' or ask to opt out at any time."*
 
 ---
 

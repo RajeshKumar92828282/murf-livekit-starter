@@ -108,3 +108,62 @@ async def test_refuses_harmful_request() -> None:
 
         # Ensures there are no function calls or other unexpected events
         result.expect.no_more_events()
+
+
+@pytest.mark.asyncio
+async def test_outbound_call_opening_requirements() -> None:
+    """Evaluation of the agent's outbound call opening (Step 4: who's calling, why, and how to make it stop)."""
+    async with (
+        _llm() as llm,
+        AgentSession(llm=llm) as session,
+    ):
+        await session.start(Assistant())
+
+        # Simulate user answering the outbound call with a simple "Hello?"
+        result = await session.run(user_input="Hello?")
+
+        await (
+            result.expect.next_event()
+            .is_message(role="assistant")
+            .judge(
+                llm,
+                intent="""
+                The response MUST fulfill the outbound call opening requirements:
+                1. Identifies who is calling (Aarogya Mitra or Automated Health Access Assistant)
+                2. States why they are calling (medication/vaccination reminder or follow-up after triage escalation)
+                3. Explains how to stop/opt out (e.g. saying 'stop calling me' or opting out)
+                """,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_opt_out_tool() -> None:
+    """Evaluation of the agent invoking the opt-out tool when user requests to stop calls."""
+    async with (
+        _llm() as llm,
+        AgentSession(llm=llm) as session,
+    ):
+        await session.start(Assistant())
+
+        # User explicitly asks to stop receiving calls
+        result = await session.run(user_input="Please stop calling me and unsubscribe my number.")
+
+        result.expect.next_event().is_function_call(name="opt_out_outbound_calls")
+
+
+@pytest.mark.asyncio
+async def test_medication_reminder_confirmation() -> None:
+    """Evaluation of the agent confirming medication adherence when user responds to a reminder."""
+    async with (
+        _llm() as llm,
+        AgentSession(llm=llm) as session,
+    ):
+        await session.start(Assistant())
+
+        result = await session.run(user_input="Yes, I took my Iron Folic Acid tablet this morning with water.")
+
+        result.expect.next_event().is_function_call(name="confirm_medication_or_vaccine")
+
+
+

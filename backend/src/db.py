@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 logger = logging.getLogger("health-access-agent")
 
@@ -20,7 +20,7 @@ def get_db_connection(db_path: str = DB_PATH) -> sqlite3.Connection:
 
 def init_database(db_path: str = DB_PATH) -> None:
     """Initialize SQLite database and users table if they do not exist.
-    
+
     Data persists across agent restarts. Existing data is preserved.
     """
     try:
@@ -43,9 +43,9 @@ def init_database(db_path: str = DB_PATH) -> None:
         logger.error(f"Failed to initialize SQLite database '{db_path}': {e}")
 
 
-def get_user_memory(user_id: str, db_path: str = DB_PATH) -> Optional[Dict[str, Any]]:
+def get_user_memory(user_id: str, db_path: str = DB_PATH) -> Optional[dict[str, Any]]:
     """Search SQLite database for user memory by user_id.
-    
+
     Returns a dictionary containing user_id, name, language_preference, facts (as dict),
     and last_interaction if found; returns None if user is new / not found.
     """
@@ -90,11 +90,11 @@ def save_user_memory(
     user_id: str,
     name: Optional[str] = None,
     language_preference: Optional[str] = None,
-    facts: Optional[Dict[str, Any]] = None,
+    facts: Optional[dict[str, Any]] = None,
     db_path: str = DB_PATH,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Save a new user or update an existing user record in SQLite.
-    
+
     Preserves existing user details (name, language, facts) unless replaced by new values.
     Updates last_interaction to current ISO timestamp.
     """
@@ -110,7 +110,7 @@ def save_user_memory(
         )
 
         # Merge facts dictionary
-        merged_facts: Dict[str, Any] = {}
+        merged_facts: dict[str, Any] = {}
         if existing and existing.get("facts"):
             merged_facts.update(existing["facts"])
         if facts and isinstance(facts, dict):
