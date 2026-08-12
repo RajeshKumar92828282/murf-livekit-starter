@@ -19,7 +19,7 @@ def get_db_connection(db_path: str = DB_PATH) -> sqlite3.Connection:
 
 
 def init_database(db_path: str = DB_PATH) -> None:
-    """Initialize SQLite database and users table if they do not exist.
+    """Initialize SQLite database and users/escalations tables if they do not exist.
 
     Data persists across agent restarts. Existing data is preserved.
     """
@@ -37,10 +37,175 @@ def init_database(db_path: str = DB_PATH) -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS escalations (
+                    reference_id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    name TEXT,
+                    issue TEXT,
+                    what_agent_checked TEXT,
+                    urgency TEXT,
+                    language TEXT,
+                    preferred_follow_up TEXT,
+                    status TEXT DEFAULT 'Open',
+                    created_at TEXT
+                )
+                """
+            )
         conn.close()
         logger.info(f"Database initialized successfully at '{db_path}'.")
     except sqlite3.Error as e:
         logger.error(f"Failed to initialize SQLite database '{db_path}': {e}")
+
+
+def generate_escalation_ref_id(db_path: str = DB_PATH) -> str:
+    """Generate a unique reference ID in format CC-1001, CC-1002, etc."""
+    try:
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT reference_id FROM escalations WHERE reference_id LIKE 'CC-%'")
+        rows = cursor.fetchall()
+        conn.close()
+
+        max_num = 1000
+        for row in rows:
+            ref = row["reference_id"]
+            if ref and ref.startswith("CC-"):
+                try:
+                    num = int(ref.split("-")[1])
+                    if num > max_num:
+                        max_num = num
+                except ValueError:
+                    pass
+        return f"CC-{max_num + 1}"
+    except sqlite3.Error as e:
+        logger.error(f"Error generating escalation reference ID: {e}")
+        import uuid
+        return f"CC-{uuid.uuid4().hex[:4].upper()}"
+
+
+def create_escalation_record(
+    issue: str,
+    urgency: str,
+    language: str,
+    preferred_follow_up: str,
+    name: Optional[str] = None,
+    user_id: Optional[str] = None,
+    what_agent_checked: Optional[str] = None,
+    db_path: str = DB_PATH,
+) -> dict[str, Any]:
+    """Create and persist a new human support escalation request in SQLite.
+
+    Returns dictionary containing reference_id and saved fields.
+    """
+    init_database(db_path)
+    ref_id = generate_escalation_ref_id(db_path)
+    created_at = datetime.now().isoformat()
+    status = "Open"
+    final_user_id = user_id or "anonymous"
+    final_name = name or "Patient"
+    agent_checked_summary = what_agent_checked or "Red-flag emergency / diagnosis referral check"
+
+    try:
+        conn = get_db_connection(db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO escalations (
+                    reference_id, user_id, name, issue, what_agent_checked,
+                    urgency, language, preferred_follow_up, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ref_id,
+                    final_user_id,
+                    final_name,
+                    issue,
+                    agent_checked_summary,
+                    urgency,
+                    language,
+                    preferred_follow_up,
+                    status,
+                    created_at,
+                ),
+            )
+        conn.close()
+        logger.info(f"Escalation request created with reference_id '{ref_id}'.")
+        return {
+            "reference_id": ref_id,
+            "user_id": final_user_id,
+            "name": final_name,
+            "issue": issue,
+            "what_agent_checked": agent_checked_summary,
+            "urgency": urgency,
+            "language": language,
+            "preferred_follow_up": preferred_follow_up,
+            "status": status,
+            "created_at": created_at,
+        }
+    except sqlite3.Error as e:
+        logger.error(f"Error creating escalation record: {e}")
+        return {
+            "reference_id": ref_id,
+            "user_id": final_user_id,
+            "name": final_name,
+            "issue": issue,
+            "what_agent_checked": agent_checked_summary,
+            "urgency": urgency,
+            "language": language,
+            "preferred_follow_up": preferred_follow_up,
+            "status": status,
+            "created_at": created_at,
+            "error": str(e),
+        }
+
+
+def get_escalation_records(db_path: str = DB_PATH) -> list[dict[str, Any]]:
+    """Retrieve all recorded human support escalation requests from SQLite."""
+    try:
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT reference_id, user_id, name, issue, what_agent_checked,
+                   urgency, language, preferred_follow_up, status, created_at
+            FROM escalations
+            ORDER BY created_at DESC
+            """
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    except sqlite3.Error as e:
+        logger.error(f"Error fetching escalation records: {e}")
+        return []
+
+
+def get_escalation_by_id(reference_id: str, db_path: str = DB_PATH) -> Optional[dict[str, Any]]:
+    """Retrieve a single escalation record by reference_id."""
+    try:
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT reference_id, user_id, name, issue, what_agent_checked,
+                   urgency, language, preferred_follow_up, status, created_at
+            FROM escalations
+            WHERE reference_id = ?
+            """,
+            (reference_id,),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return dict(row)
+        return None
+    except sqlite3.Error as e:
+        logger.error(f"Error fetching escalation for reference_id '{reference_id}': {e}")
+        return None
+
 
 
 def get_user_memory(user_id: str, db_path: str = DB_PATH) -> Optional[dict[str, Any]]:

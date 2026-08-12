@@ -18,6 +18,8 @@ from livekit.agents import (
 from livekit.plugins import deepgram, google, murf, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
+from db import create_escalation_record, init_database
+
 logger = logging.getLogger("health-access-agent")
 
 load_dotenv(".env.local")
@@ -40,9 +42,27 @@ Do NOT skip stating how to make the calls stop under any circumstances during yo
 Voice Interaction Guidelines:
 - Speak clearly, concisely, and empathetically using warm, accessible spoken English or Hinglish.
 - Keep responses conversational and easy to listen to. DO NOT use emojis, bulleted lists, complex Markdown formatting, or special symbols in your spoken text.
-- If a user reports emergency red-flag symptoms (such as crushing chest pain, severe breathlessness, sudden paralysis, heavy bleeding in pregnancy, or high fever with stiff neck), immediately advise calling emergency helpline 108 or 102 and going to the nearest hospital.
+- If a user reports emergency red-flag symptoms (such as crushing chest pain, severe breathlessness, sudden paralysis, heavy bleeding in pregnancy, or high fever with stiff neck), immediately advise calling emergency helpline 108 or 102 and going to the nearest hospital right away. In the VERY SAME response, immediately offer human healthcare support and ask for explicit permission to create an escalation request.
 - Always include a gentle disclaimer when triaging: state that you provide guidance and preliminary triage, but formal diagnosis requires evaluation by a qualified doctor at a PHC, CHC, or hospital.
-- Use your tools to check scheme eligibility, triage symptoms, confirm medication/vaccination adherence, follow up on triage escalations, and handle opt-out requests whenever requested."""
+- Use your tools to check scheme eligibility, triage symptoms, confirm medication/vaccination adherence, follow up on triage escalations, and handle opt-out requests whenever requested.
+
+HUMAN ESCALATION & CONSENT RULES:
+- CareConnect must know when it needs human help. Use tool 'create_escalation' ONLY when:
+  1. RED-FLAG / EMERGENCY: User reports severe red-flag symptoms (chest pain, difficulty breathing, severe bleeding, unconsciousness, seizures, stroke symptoms, serious injury).
+  2. DIAGNOSIS REQUEST: User asks for a medical diagnosis ("Mujhe kaunsi disease hai?", "Do I have diabetes?", "What disease do these symptoms mean?", "Can you diagnose me?").
+- For BOTH Emergency Red-Flags AND Diagnosis Requests:
+  • Refuse medical diagnosis clearly if requested: state that you cannot diagnose disease and offer human healthcare support.
+  • MANDATORY CONSENT RULE (HARD RULE): In your initial response to an emergency or diagnosis request, you MUST offer human healthcare support and ask for explicit permission to create an escalation request ("Main aapki request healthcare professional ke liye escalate kar sakta hoon. Main sirf aapki reported concern, urgency, language aur preferred follow-up method share karunga. Kya aap is information ko share karne ki permission dete hain?").
+  • Do NOT skip asking for permission or replace it with generic questions like "is there anything else I can help with".
+- IF USER SAYS YES / PERMISSION GRANTED ("Yes", "Haan", "Sure", "Okay", "Permission hai"):
+  • Call tool `create_escalation` with issue, urgency, language, and preferred_follow_up.
+  • Return the reference ID (e.g. CC-1001).
+  • Explain honestly: "Your request has been recorded for human follow-up. I cannot guarantee how quickly someone will respond."
+  • For emergency cases, maintain the urgent instruction to seek immediate emergency medical care / call 108.
+- IF USER SAYS NO / PERMISSION DENIED ("No", "Don't share", "Nahi", " मत शेयर करो"):
+  • DO NOT call `create_escalation`.
+  • Respond politely: "Samajh gaya. Main aapki information share nahi karunga."
+- DO NOT call `create_escalation` for normal requests (routine appointment booking like dermatologist appointment, hospital timings, government health scheme inquiries, or routine health advice)."""
 
 
 # In-memory stores for session runtime
@@ -121,6 +141,75 @@ MEDICATION_DB = {
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(instructions=SYSTEM_PROMPT)
+
+    @function_tool
+    async def create_escalation(
+        self,
+        context: RunContext,
+        issue: str,
+        urgency: str,
+        language: str,
+        preferred_follow_up: str,
+        name: Optional[str] = None,
+        user_id: Optional[str] = None,
+        what_agent_checked: Optional[str] = None,
+    ) -> str:
+        """
+        Create a human healthcare support request in SQLite database.
+
+        Use this ONLY after the user has explicitly consented to sharing the required information.
+
+        Use for:
+        1. Red-flag/emergency situations.
+        2. Requests for medical diagnosis.
+
+        Do not use for normal appointment requests, general health questions, routine information, or when consent is denied.
+
+        Args:
+            issue: Detailed description of the user's reported symptom or diagnosis request (e.g., severe chest pain, diagnosis request for diabetes).
+            urgency: Urgency classification ('Emergency', 'Urgent', or 'Diagnosis Request').
+            language: User language ('Hindi', 'Hinglish', or 'English').
+            preferred_follow_up: Preferred follow-up method ('Phone', 'Call', 'WhatsApp', or 'SMS').
+            name: Optional caller or patient name.
+            user_id: Optional user ID.
+            what_agent_checked: Brief summary of what the agent evaluated.
+        """
+        logger.info(f"create_escalation called: issue='{issue}', urgency='{urgency}', lang='{language}'")
+
+        agent_checked_summary = what_agent_checked or f"Evaluated safety & triage protocol for: {issue}"
+
+        record = create_escalation_record(
+            issue=issue,
+            urgency=urgency,
+            language=language,
+            preferred_follow_up=preferred_follow_up,
+            name=name,
+            user_id=user_id,
+            what_agent_checked=agent_checked_summary,
+        )
+
+        ref_id = record.get("reference_id", "CC-1001")
+
+        summary = (
+            f"Patient: {record.get('name', 'Patient')}\n"
+            f"Issue: {issue}\n"
+            f"Agent checked: {agent_checked_summary}\n"
+            f"Urgency: {urgency}\n"
+            f"Language: {language}\n"
+            f"Preferred follow-up: {preferred_follow_up}\n"
+            f"Status: Open"
+        )
+        logger.info(f"Escalation Record Summary:\n{summary}")
+
+        response_msg = (
+            f"Your healthcare support request has been created. Your reference ID is {ref_id}. "
+            f"Your request has been recorded for human follow-up. I cannot guarantee how quickly someone will respond."
+        )
+
+        if urgency.lower() in ["emergency", "red flag", "red-flag", "high"]:
+            response_msg += " If you are experiencing a medical emergency, please seek immediate emergency medical care or call 108 immediately."
+
+        return f"ESCALATION CREATED [Reference ID: {ref_id}]. Summary: {summary}. Message to user: {response_msg}"
 
     @function_tool
     async def confirm_medication_or_vaccine(
