@@ -18,7 +18,13 @@ from livekit.agents import (
 from livekit.plugins import deepgram, google, murf, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
-from db import create_escalation_record, init_database
+from db import (
+    create_call_record,
+    complete_call_record,
+    create_escalation_record,
+    generate_call_id,
+    init_database,
+)
 
 logger = logging.getLogger("health-access-agent")
 
@@ -139,8 +145,12 @@ MEDICATION_DB = {
 
 
 class Assistant(Agent):
-    def __init__(self) -> None:
+    def __init__(self, call_id: Optional[str] = None) -> None:
         super().__init__(instructions=SYSTEM_PROMPT)
+        self.call_id = call_id
+        self.has_completed_task = False
+        self.has_failed = False
+        self.detected_language = None
 
     @function_tool
     async def create_escalation(
@@ -175,6 +185,9 @@ class Assistant(Agent):
             what_agent_checked: Brief summary of what the agent evaluated.
         """
         logger.info(f"create_escalation called: issue='{issue}', urgency='{urgency}', lang='{language}'")
+        self.has_completed_task = True
+        if language:
+            self.detected_language = language
 
         agent_checked_summary = what_agent_checked or f"Evaluated safety & triage protocol for: {issue}"
 
@@ -227,6 +240,7 @@ class Assistant(Agent):
             notes: Additional patient notes or reasons for missing dose.
         """
         logger.info(f"Medication/Vaccine confirmation: {item_name}, taken={taken}, notes={notes}")
+        self.has_completed_task = True
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         status = "TAKEN / COMPLETED" if taken else "PENDING / MISSED"
 
@@ -255,6 +269,7 @@ class Assistant(Agent):
             current_status: Patient's current condition ('improving', 'unchanged', 'worsened', or 'resolved').
         """
         logger.info(f"Post-triage follow up: symptom={previous_symptom}, visited_phc={visited_phc}, status={current_status}")
+        self.has_completed_task = True
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         status_lower = current_status.lower()
 
@@ -286,6 +301,7 @@ class Assistant(Agent):
             reason: Optional user feedback or reason for opting out.
         """
         logger.info(f"User requested outbound call opt-out. Reason: {reason}")
+        self.has_completed_task = True
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         return (
             f"OPT-OUT SUCCESSFUL [{timestamp}]: You have been unsubscribed from automated outbound health calls and reminders. "
@@ -310,6 +326,7 @@ class Assistant(Agent):
             duration_days: How many days symptoms have persisted.
         """
         logger.info(f"Triaging symptoms: {symptoms}, age={age}, pregnant={is_pregnant}")
+        self.has_completed_task = True
         data_timestamp = "August 2026 (NHM Clinical Triage Guidelines v4.2)"
 
         try:
@@ -393,6 +410,7 @@ class Assistant(Agent):
             district: District, city, or locality name (e.g., Patna, Lucknow, Jaipur, Bhopal, Delhi, Rural).
         """
         logger.info(f"Looking up facility info: {facility_type}, district={district}")
+        self.has_completed_task = True
         data_timestamp = "August 2026 Directory Update (National Health Mission & Open Government Data Registry)"
         fac_lower = facility_type.lower()
         dist_str = f" in {district}" if district else ""
@@ -504,8 +522,16 @@ async def my_agent(ctx: JobContext):
     logger.info(f"[DEBUG] ROOM NAME: {ctx.room.name}")
     logger.info("[DEBUG] AGENT NAME: my-agent")
 
+    # Record Call Start in SQLite
+    call_id = generate_call_id()
+    channel = "outbound" if ("outbound" in ctx.room.name.lower() or "linphone" in ctx.room.name.lower()) else "web"
+    started_at = datetime.now().isoformat()
+    create_call_record(call_id=call_id, channel=channel, started_at=started_at)
+    logger.info(f"[CALL RECORD] Call started with call_id='{call_id}', channel='{channel}'")
+
     ctx.log_context_fields = {
         "room": ctx.room.name,
+        "call_id": call_id,
     }
 
     logger.info("[DEBUG] TTS initialized")
@@ -533,9 +559,16 @@ async def my_agent(ctx: JobContext):
         preemptive_generation=True,
     )
 
+    assistant_inst = Assistant(call_id=call_id)
+
+    @session.on("user_speech_committed")
+    def on_user_speech(ev=None):
+        logger.info(f"[CALL RECORD] User speech committed for call_id='{call_id}'")
+        assistant_inst.has_completed_task = True
+
     logger.info("[DEBUG] Starting AgentSession & connecting room")
     await session.start(
-        agent=Assistant(),
+        agent=assistant_inst,
         room=ctx.room,
     )
     logger.info("[DEBUG] AgentSession started and room connected")
@@ -579,6 +612,19 @@ async def my_agent(ctx: JobContext):
             disconnect_event.set()
 
     await disconnect_event.wait()
+
+    ended_at = datetime.now().isoformat()
+    outcome = "failed"
+    if not assistant_inst.has_failed and assistant_inst.has_completed_task:
+        outcome = "success"
+
+    complete_call_record(
+        call_id=call_id,
+        outcome=outcome,
+        ended_at=ended_at,
+        language=assistant_inst.detected_language,
+    )
+    logger.info(f"[CALL RECORD] Call finished: call_id='{call_id}', outcome='{outcome}'")
 
 
 if __name__ == "__main__":

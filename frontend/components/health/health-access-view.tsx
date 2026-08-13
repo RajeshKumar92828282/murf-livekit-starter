@@ -11,7 +11,6 @@ import { VoiceVisualizer } from './voice-visualizer';
 import { MicErrorCard } from './mic-error-card';
 import { SideConversationPanel } from './side-conversation-panel';
 import { HealthDisclaimer } from '@/components/landing/health-disclaimer';
-import { cn } from '@/lib/shadcn/utils';
 
 export type AppState =
   | 'landing'

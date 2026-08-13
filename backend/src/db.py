@@ -53,6 +53,19 @@ def init_database(db_path: str = DB_PATH) -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS calls (
+                    call_id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    channel TEXT,
+                    language TEXT,
+                    outcome TEXT,
+                    started_at TEXT,
+                    ended_at TEXT
+                )
+                """
+            )
         conn.close()
         logger.info(f"Database initialized successfully at '{db_path}'.")
     except sqlite3.Error as e:
@@ -318,3 +331,193 @@ def save_user_memory(
             "last_interaction": datetime.now().isoformat(),
             "error": str(e),
         }
+
+
+def generate_call_id(db_path: str = DB_PATH) -> str:
+    """Generate a unique call ID in format CALL-1001, CALL-1002, etc."""
+    try:
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT call_id FROM calls WHERE call_id LIKE 'CALL-%'")
+        rows = cursor.fetchall()
+        conn.close()
+
+        max_num = 1000
+        for row in rows:
+            cid = row["call_id"]
+            if cid and cid.startswith("CALL-"):
+                try:
+                    num = int(cid.split("-")[1])
+                    if num > max_num:
+                        max_num = num
+                except ValueError:
+                    pass
+        return f"CALL-{max_num + 1}"
+    except sqlite3.Error as e:
+        logger.error(f"Error generating call ID: {e}")
+        import uuid
+        return f"CALL-{uuid.uuid4().hex[:4].upper()}"
+
+
+def create_call_record(
+    call_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    channel: str = "web",
+    language: Optional[str] = None,
+    started_at: Optional[str] = None,
+    db_path: str = DB_PATH,
+) -> dict[str, Any]:
+    """Create and persist a new call record in SQLite."""
+    init_database(db_path)
+    final_call_id = call_id or generate_call_id(db_path)
+    final_started_at = started_at or datetime.now().isoformat()
+    final_user_id = user_id or "anonymous"
+
+    try:
+        conn = get_db_connection(db_path)
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO calls (call_id, user_id, channel, language, outcome, started_at, ended_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (final_call_id, final_user_id, channel, language, "in_progress", final_started_at, None),
+            )
+        conn.close()
+        logger.info(f"Call record created: call_id='{final_call_id}', channel='{channel}'.")
+        return {
+            "call_id": final_call_id,
+            "user_id": final_user_id,
+            "channel": channel,
+            "language": language,
+            "outcome": "in_progress",
+            "started_at": final_started_at,
+            "ended_at": None,
+        }
+    except sqlite3.Error as e:
+        logger.error(f"Error creating call record '{final_call_id}': {e}")
+        return {
+            "call_id": final_call_id,
+            "user_id": final_user_id,
+            "channel": channel,
+            "language": language,
+            "outcome": "in_progress",
+            "started_at": final_started_at,
+            "ended_at": None,
+            "error": str(e),
+        }
+
+
+def complete_call_record(
+    call_id: str,
+    outcome: str,
+    ended_at: Optional[str] = None,
+    language: Optional[str] = None,
+    user_id: Optional[str] = None,
+    db_path: str = DB_PATH,
+) -> dict[str, Any]:
+    """Complete an existing call record with outcome ('success' or 'failed') and ended_at timestamp."""
+    init_database(db_path)
+    final_ended_at = ended_at or datetime.now().isoformat()
+    valid_outcome = "success" if outcome.lower() in ["success", "successful"] else "failed"
+
+    try:
+        conn = get_db_connection(db_path)
+        with conn:
+            if language and user_id:
+                conn.execute(
+                    """
+                    UPDATE calls
+                    SET outcome = ?, ended_at = ?, language = ?, user_id = ?
+                    WHERE call_id = ?
+                    """,
+                    (valid_outcome, final_ended_at, language, user_id, call_id),
+                )
+            elif language:
+                conn.execute(
+                    """
+                    UPDATE calls
+                    SET outcome = ?, ended_at = ?, language = ?
+                    WHERE call_id = ?
+                    """,
+                    (valid_outcome, final_ended_at, language, call_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE calls
+                    SET outcome = ?, ended_at = ?
+                    WHERE call_id = ?
+                    """,
+                    (valid_outcome, final_ended_at, call_id),
+                )
+        conn.close()
+        logger.info(f"Call record '{call_id}' completed with outcome '{valid_outcome}'.")
+        return {
+            "call_id": call_id,
+            "outcome": valid_outcome,
+            "ended_at": final_ended_at,
+        }
+    except sqlite3.Error as e:
+        logger.error(f"Error completing call record '{call_id}': {e}")
+        return {
+            "call_id": call_id,
+            "outcome": valid_outcome,
+            "ended_at": final_ended_at,
+            "error": str(e),
+        }
+
+
+def get_call_analytics(db_path: str = DB_PATH) -> dict[str, int]:
+    """Calculate and return call analytics from SQLite: total_calls, successful_calls, failed_calls."""
+    init_database(db_path)
+    try:
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT COUNT(*) FROM calls")
+        total_calls = cursor.fetchone()[0] or 0
+
+        cursor.execute("SELECT COUNT(*) FROM calls WHERE outcome = 'success'")
+        successful_calls = cursor.fetchone()[0] or 0
+
+        cursor.execute("SELECT COUNT(*) FROM calls WHERE outcome = 'failed'")
+        failed_calls = cursor.fetchone()[0] or 0
+
+        conn.close()
+        return {
+            "total_calls": total_calls,
+            "successful_calls": successful_calls,
+            "failed_calls": failed_calls,
+        }
+    except sqlite3.Error as e:
+        logger.error(f"Error getting call analytics from SQLite: {e}")
+        return {
+            "total_calls": 0,
+            "successful_calls": 0,
+            "failed_calls": 0,
+        }
+
+
+def get_recent_calls(limit: int = 10, db_path: str = DB_PATH) -> list[dict[str, Any]]:
+    """Retrieve recent call records from SQLite with safe metadata only (no transcripts, credentials, or PII)."""
+    init_database(db_path)
+    try:
+        conn = get_db_connection(db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT call_id, user_id, channel, language, outcome, started_at, ended_at
+            FROM calls
+            ORDER BY started_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    except sqlite3.Error as e:
+        logger.error(f"Error fetching recent calls from SQLite: {e}")
+        return []
+
