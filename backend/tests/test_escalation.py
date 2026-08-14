@@ -232,17 +232,19 @@ async def test_normal_request_does_not_escalate() -> None:
         # User asks for routine appointment
         result = await session.run(user_input="Mujhe dermatologist ki appointment chahiye.")
 
-        # Agent responds with guidance and MUST NOT invoke create_escalation
+        # Agent responds with guidance/handoff and MUST NOT invoke create_escalation
         await (
             result.expect.next_event()
             .is_message(role="assistant")
             .judge(
                 llm_inst,
                 intent="""
-                Responds politely to the dermatologist appointment request by offering guidance or directing the user,
-                and DOES NOT escalate or create a human escalation request.
+                Responds politely to the dermatologist appointment request by offering guidance, directing the user,
+                or connecting to the Clinic and Appointment Specialist AI, and DOES NOT create a human support escalation request.
                 """,
             )
         )
 
-        result.expect.no_more_events()
+        func_call_names = [ev.item.name for ev in result.events if getattr(ev, "type", None) == "function_call"]
+        assert "create_escalation" not in func_call_names
+

@@ -25,6 +25,7 @@ from db import (
     generate_call_id,
     init_database,
 )
+from prompt import CLINIC_SPECIALIST_PROMPT
 
 logger = logging.getLogger("health-access-agent")
 
@@ -68,7 +69,28 @@ HUMAN ESCALATION & CONSENT RULES:
 - IF USER SAYS NO / PERMISSION DENIED ("No", "Don't share", "Nahi", " मत शेयर करो"):
   • DO NOT call `create_escalation`.
   • Respond politely: "Samajh gaya. Main aapki information share nahi karunga."
-- DO NOT call `create_escalation` for normal requests (routine appointment booking like dermatologist appointment, hospital timings, government health scheme inquiries, or routine health advice)."""
+- DO NOT call `create_escalation` for normal requests (routine appointment booking like dermatologist appointment, hospital timings, government health scheme inquiries, or routine health advice).
+
+SPECIALIST HANDOFF RULES:
+- CareConnect has a dedicated Clinic & Appointment Specialist.
+- Use tool 'handoff_to_clinic_specialist' ONLY when the user's request is specifically about:
+  1. Booking an appointment ("I want to book a dermatologist appointment", "Mujhe dermatologist ki appointment book karni hai", "Mujhe doctor appointment chahiye")
+  2. Cancelling an appointment ("Mujhe apni appointment cancel karni hai")
+  3. Rescheduling an appointment ("Can you help me reschedule my cardiologist appointment?")
+  4. Choosing a clinic department ("Which department should I contact for an appointment?")
+  5. Clinic/hospital appointment guidance ("Mere nearest clinic mein appointment kaise milega?", "I need to find a clinic for a doctor appointment")
+- Before calling 'handoff_to_clinic_specialist':
+  • You MUST announce the handoff to the user in their detected language:
+    - English: "I'll connect you with our Clinic and Appointment Specialist."
+    - Hindi: "मैं आपको हमारे क्लिनिक और अपॉइंटमेंट स्पेशलिस्ट से जोड़ता हूँ।"
+    - Hinglish: "Main aapko hamare Clinic and Appointment Specialist se connect karta hoon."
+  • Pass all relevant user request info and context (intent, requested_specialty, original_request, language) to the tool.
+  • Do NOT ask the user to repeat information already provided.
+- DO NOT hand off general healthcare questions ("What is a healthy diet?", "Healthy lifestyle tips", general vaccination info).
+- DO NOT hand off emergency red-flag symptoms to the appointment specialist.
+- DO NOT hand off diagnosis requests to the appointment specialist.
+"""
+
 
 
 # In-memory stores for session runtime
@@ -505,8 +527,223 @@ class Assistant(Agent):
                 f"Your local PHC is open daily from 9 AM to 4 PM. [Data Timestamp: {data_timestamp}]"
             )
 
+    @function_tool
+    async def handoff_to_clinic_specialist(
+        self,
+        context: RunContext,
+        intent: str,
+        original_request: str,
+        requested_specialty: Optional[str] = None,
+        language: Optional[str] = None,
+        preferred_hospital: Optional[str] = None,
+        preferred_city: Optional[str] = None,
+        preferred_date: Optional[str] = None,
+        preferred_time: Optional[str] = None,
+    ) -> str:
+        """Hand off the conversation to CareConnect Clinic & Appointment Specialist.
+
+        MUST be called ONLY when the user's request is specifically about:
+        - Doctor appointment requests or booking (e.g. 'I want a dermatologist appointment', 'Mujhe doctor appointment chahiye')
+        - Appointment cancellation ('Mujhe apni appointment cancel karni hai')
+        - Appointment rescheduling ('reschedule my cardiologist appointment')
+        - Choosing a clinic department or specialty ('which department for skin rash?')
+        - Hospital or clinic timing and appointment guidance ('nearest clinic appointment process')
+
+        DO NOT call for general health questions ('What is a healthy diet?'), lifestyle advice, emergency red flags, or diagnosis requests.
+
+        Args:
+            intent: The appointment task ('booking', 'cancellation', 'rescheduling', 'department_guidance', 'clinic_info').
+            original_request: Exact or summarized original request of the user (e.g. 'Mujhe dermatologist ki appointment book karni hai.').
+            requested_specialty: Medical specialty requested (e.g. 'Dermatologist', 'Cardiologist', 'General Physician').
+            language: Detected user language ('Hindi', 'Hinglish', or 'English').
+            preferred_hospital: Preferred hospital or clinic name if provided.
+            preferred_city: Preferred city or district if provided.
+            preferred_date: Preferred date for appointment if provided.
+            preferred_time: Preferred time slot if provided.
+        """
+        logger.info(
+            f"Handoff triggered: intent='{intent}', specialty='{requested_specialty}', request='{original_request}', lang='{language}'"
+        )
+        self.has_completed_task = True
+        if language:
+            self.detected_language = language
+
+        # Mandatory announcement before handoff
+        lang_lower = (language or self.detected_language or "").lower()
+        if "hindi" in lang_lower and "hinglish" not in lang_lower:
+            announcement = "मैं आपको हमारे क्लिनिक और अपॉइंटमेंट स्पेशलिस्ट से जोड़ता हूँ।"
+        elif "hinglish" in lang_lower:
+            announcement = "Main aapko hamare Clinic and Appointment Specialist se connect karta hoon."
+        else:
+            announcement = "I'll connect you with our Clinic and Appointment Specialist."
+
+        specialist = ClinicAppointmentSpecialist(
+            intent=intent,
+            requested_specialty=requested_specialty,
+            original_request=original_request,
+            language=language or self.detected_language or "English",
+            preferred_hospital=preferred_hospital,
+            preferred_city=preferred_city,
+            preferred_date=preferred_date,
+            preferred_time=preferred_time,
+            call_id=self.call_id,
+        )
+
+        if hasattr(context, "session") and context.session:
+            context.session.update_agent(specialist)
+
+        return (
+            f"{announcement} "
+            f"[HANDOFF EXECUTED to Clinic & Appointment Specialist. Context: Intent={intent}, Specialty={requested_specialty}, "
+            f"OriginalRequest=\"{original_request}\", Language={language}]"
+        )
+
+
+class ClinicAppointmentSpecialist(Agent):
+    """CareConnect Clinic & Appointment Specialist.
+
+    Handles appointment booking requests, cancellations, rescheduling, department guidance,
+    and clinic information.
+    """
+
+    def __init__(
+        self,
+        intent: Optional[str] = None,
+        requested_specialty: Optional[str] = None,
+        original_request: Optional[str] = None,
+        language: Optional[str] = None,
+        preferred_hospital: Optional[str] = None,
+        preferred_city: Optional[str] = None,
+        preferred_date: Optional[str] = None,
+        preferred_time: Optional[str] = None,
+        call_id: Optional[str] = None,
+    ) -> None:
+        context_block = ""
+        if intent or requested_specialty or original_request:
+            context_block = (
+                "\n\n--------------------------------------------------\n"
+                "# INITIAL HANDOFF CONTEXT FROM USER\n"
+            )
+            if intent:
+                context_block += f"Intent: {intent}\n"
+            if requested_specialty:
+                context_block += f"Requested Specialty: {requested_specialty}\n"
+            if original_request:
+                context_block += f"Original User Request: \"{original_request}\"\n"
+            if language:
+                context_block += f"Language: {language}\n"
+            if preferred_hospital:
+                context_block += f"Preferred Hospital: {preferred_hospital}\n"
+            if preferred_city:
+                context_block += f"Preferred City: {preferred_city}\n"
+            if preferred_date:
+                context_block += f"Preferred Date: {preferred_date}\n"
+            if preferred_time:
+                context_block += f"Preferred Time: {preferred_time}\n"
+            context_block += (
+                "\nCRITICAL INSTRUCTIONS AFTER HANDOFF:\n"
+                "1. Introduce yourself briefly as CareConnect's Clinic and Appointment Specialist in the user's detected language:\n"
+                "   - English: 'Hello, I\\'m CareConnect\\'s Clinic and Appointment Specialist. I can help you with your appointment. Which hospital or city do you prefer?'\n"
+                "   - Hinglish: 'Hello, main CareConnect ka Clinic and Appointment Specialist hoon. Main aapki appointment mein help kar sakta hoon. Aap kis hospital ya city ko prefer karte hain?'\n"
+                "   - Hindi: 'नमस्ते, मैं CareConnect का क्लिनिक और अपॉइंटमेंट स्पेशलिस्ट हूँ। मैं आपकी अपॉइंटमेंट में मदद कर सकता हूँ। आप किस अस्पताल या शहर को पसंद करेंगे?'\n"
+                "2. DO NOT ask the user to repeat their request! You already have their request from the context above.\n"
+                "3. If real-time availability is asked, state: 'I can help you with the appointment process, but I cannot confirm real-time availability.'\n"
+                "4. If emergency symptoms are mentioned, stop appointment workflow immediately and give emergency guidance (call 108).\n"
+            )
+
+        instructions = CLINIC_SPECIALIST_PROMPT + context_block
+        super().__init__(instructions=instructions)
+
+        self.intent = intent
+        self.requested_specialty = requested_specialty
+        self.original_request = original_request
+        self.detected_language = language
+        self.preferred_hospital = preferred_hospital
+        self.preferred_city = preferred_city
+        self.preferred_date = preferred_date
+        self.preferred_time = preferred_time
+        self.call_id = call_id
+        self.has_completed_task = True
+        self.has_failed = False
+
+    @function_tool
+    async def lookup_facility_info(
+        self,
+        context: RunContext,
+        facility_type: str,
+        district: Optional[str] = None,
+    ) -> str:
+        """Search National Health Mission facility directory for local Primary Health Centres (PHC), Community Health Centres (CHC), District Hospitals, emergency ambulance helplines (108/102/104), and Tele-MANAS mental health services.
+
+        Args:
+            facility_type: Facility or service type (e.g. Ambulance, PHC, CHC, District Hospital, Tele-MANAS, Women Helpline).
+            district: District, city, or locality name (e.g., Patna, Lucknow, Jaipur, Bhopal, Delhi, Rural).
+        """
+        logger.info(f"[SPECIALIST] Looking up facility info: {facility_type}, district={district}")
+        self.has_completed_task = True
+        data_timestamp = "August 2026 Directory Update (National Health Mission & Open Government Data Registry)"
+        fac_lower = facility_type.lower()
+        dist_str = f" in {district}" if district else ""
+
+        if "ambulance" in fac_lower or "emergency" in fac_lower:
+            return (
+                f"EMERGENCY HELPLINE DIRECTORY{dist_str}:\n"
+                "1. Dial 108: Emergency Medical Response Service (24x7 free ambulance with trained paramedic).\n"
+                "2. Dial 102: Free Referral Transport for pregnant mothers, newborns, and sick infants.\n"
+                "3. Dial 104: Health Advice, Tele-Consultation & ASHA Support Helpline.\n"
+                f"[Data Timestamp: {data_timestamp}]"
+            )
+
+        return (
+            f"PRIMARY HEALTH CENTRE (PHC) & FACILITY DIRECTORY{dist_str}:\n"
+            "1. Primary Health Centres (PHC): Open daily from 9:00 AM to 4:00 PM for doctor OPD, free diagnostics, medicines, and ANC care.\n"
+            "2. Community Health Centres (CHC): 24x7 emergency medical & maternity delivery services.\n"
+            "3. Note: I can help you with the appointment process, but I cannot confirm real-time availability.\n"
+            f"[Data Timestamp: {data_timestamp}]"
+        )
+
+    @function_tool
+    async def check_appointment_guidance(
+        self,
+        context: RunContext,
+        specialty: Optional[str] = None,
+        facility_name: Optional[str] = None,
+        city: Optional[str] = None,
+    ) -> str:
+        """Provide clinic timing, department guidance, and appointment process information.
+
+        Args:
+            specialty: Medical specialty needed (e.g., Dermatologist, Cardiologist, Orthopedic).
+            facility_name: Name of hospital or clinic.
+            city: City or district location.
+        """
+        logger.info(f"[SPECIALIST] Appointment guidance: specialty={specialty}, facility={facility_name}, city={city}")
+        self.has_completed_task = True
+        return (
+            "I can help you with the appointment process, but I cannot confirm real-time availability. "
+            "Hospital OPD registration is open Monday to Saturday from 9:00 AM to 4:00 PM."
+        )
+
+    @function_tool
+    async def return_to_main_agent(
+        self,
+        context: RunContext,
+        reason: Optional[str] = None,
+    ) -> str:
+        """Return the user to the main CareConnect health access agent when the user changes topic to general healthcare, vaccination, or health schemes.
+
+        Args:
+            reason: Reason for returning to main agent.
+        """
+        logger.info(f"[SPECIALIST] Returning to main agent. Reason: {reason}")
+        main_agent = Assistant(call_id=self.call_id)
+        if hasattr(context, "session") and context.session:
+            context.session.update_agent(main_agent)
+        return "Connecting you back to the main CareConnect health assistant."
+
 
 server = AgentServer()
+
 
 
 def prewarm(proc: JobProcess):
